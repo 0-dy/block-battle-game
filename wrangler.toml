@@ -1,0 +1,18 @@
+name = "block-battle-game"
+main = "server.js"
+compatibility_date = "2025-12-01"
+
+# 게임 화면 파일 (public 폴더만 공개됨)
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# 같이 하기 방 (방 하나 = Durable Object 하나)
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+# 무료 플랜은 SQLite 방식 Durable Object만 됨
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

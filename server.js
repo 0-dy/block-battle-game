@@ -1,0 +1,133 @@
+// 같이 하기 서버 (Cloudflare Worker + Durable Object)
+// - /ws?room=코드&name=이름  → 방 하나 = Durable Object 하나
+// - 나머지 주소는 public 폴더의 게임 파일을 그대로 보여 줌
+// - WebSocket Hibernation: 조용할 때는 서버가 잠들어서 무료 플랜으로 충분함
+import { DurableObject } from 'cloudflare:workers';
+
+const MAX_PLAYERS = 4;
+
+export default {
+    async fetch(request, env) {
+        const url = new URL(request.url);
+        if (url.pathname === '/ws') {
+            const room = (url.searchParams.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+            if (!room) return new Response('방 코드가 없어요', { status: 400 });
+            const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+            return stub.fetch(request);
+        }
+        return env.ASSETS.fetch(request);
+    }
+};
+
+export class Room extends DurableObject {
+    constructor(ctx, env) {
+        super(ctx, env);
+        // ping에는 서버를 깨우지 않고 자동으로 답함
+        this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
+    }
+
+    // 지금 방에 있는 사람들 (나가는 중인 소켓은 제외)
+    sockets(except) {
+        return this.ctx.getWebSockets().filter(ws => ws !== except && ws.readyState === 1 && ws.deserializeAttachment());
+    }
+
+    info(ws) { return ws.deserializeAttachment(); }
+    setInfo(ws, v) { ws.serializeAttachment(v); }
+
+    send(ws, obj) { try { ws.send(JSON.stringify(obj)); } catch (e) { } }
+    broadcast(obj, except) { const s = JSON.stringify(obj); for (const ws of this.sockets(except)) { try { ws.send(s); } catch (e) { } } }
+
+    playersOf(list) {
+        return list.map(ws => this.info(ws)).sort((a, b) => a.joined - b.joined)
+            .map(p => ({ id: p.id, name: p.name, slot: p.slot }));
+    }
+
+    sendLobby(except) {
+        const list = this.sockets(except);
+        const infos = list.map(ws => this.info(ws)).sort((a, b) => a.joined - b.joined);
+        const host = infos.length ? infos[0].id : null;
+        const playing = infos.some(p => p.inGame);
+        const players = this.playersOf(list);
+        for (const ws of list) this.send(ws, { t: 'lobby', you: this.info(ws).id, host, playing, players });
+    }
+
+    async fetch(request) {
+        if (request.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
+        const url = new URL(request.url);
+        const name = (url.searchParams.get('name') || '').trim().slice(0, 8) || '마법소녀';
+        const { 0: client, 1: server } = new WebSocketPair();
+        this.ctx.acceptWebSocket(server);
+
+        const list = this.sockets(server);
+        const reject = (msg) => {
+            this.send(server, { t: 'error', msg });
+            server.close(1000, 'rejected');
+            return new Response(null, { status: 101, webSocket: client });
+        };
+        if (list.length >= MAX_PLAYERS) return reject('방이 꽉 찼어요 (최대 4명)');
+        if (list.some(ws => this.info(ws).inGame)) return reject('이 방은 지금 게임 중이에요. 잠시 후 다시 들어와 주세요');
+
+        const used = new Set(list.map(ws => this.info(ws).slot));
+        let slot = 0; while (used.has(slot)) slot++;
+        this.setInfo(server, { id: crypto.randomUUID().slice(0, 8), name, slot, joined: Date.now(), inGame: false, alive: false });
+        this.sendLobby();
+        return new Response(null, { status: 101, webSocket: client });
+    }
+
+    async webSocketMessage(ws, raw) {
+        let m; try { m = JSON.parse(raw); } catch (e) { return; }
+        const me = this.info(ws);
+        if (!me) return;
+        const list = this.sockets();
+
+        if (m.t === 'start') {
+            const infos = list.map(w => this.info(w)).sort((a, b) => a.joined - b.joined);
+            if (!infos.length || infos[0].id !== me.id || infos.some(p => p.inGame)) return;
+            for (const w of list) this.setInfo(w, Object.assign(this.info(w), { inGame: true, alive: true }));
+            this.broadcast({ t: 'start', players: this.playersOf(list) });
+            this.sendLobby();
+        } else if (m.t === 'board') {
+            if (typeof m.b !== 'string') return;
+            this.broadcast({ t: 'board', id: me.id, b: m.b.slice(0, 200) }, ws);
+        } else if (m.t === 'attack') {
+            if (!me.inGame || !me.alive) return;
+            const n = Math.max(1, Math.min(10, m.n | 0));
+            // 살아있는 상대 중 무작위 한 명에게 방해 블록
+            const targets = list.filter(w => w !== ws && this.info(w).inGame && this.info(w).alive);
+            if (!targets.length) return;
+            const target = targets[Math.floor(Math.random() * targets.length)];
+            this.send(target, { t: 'garbage', n, from: me.name });
+            this.broadcast({ t: 'attacked', from: me.id, to: this.info(target).id, n });
+        } else if (m.t === 'dead') {
+            if (!me.inGame || !me.alive) return;
+            me.alive = false;
+            this.setInfo(ws, me);
+            this.broadcast({ t: 'out', id: me.id });
+            this.checkEnd();
+        }
+    }
+
+    checkEnd(except) {
+        const list = this.sockets(except);
+        const inGame = list.filter(w => this.info(w).inGame);
+        if (!inGame.length) return;
+        const alive = inGame.filter(w => this.info(w).alive);
+        const over = inGame.length >= 2 ? alive.length <= 1 : alive.length === 0;
+        // 여럿이 시작했는데 다른 사람이 다 나가서 혼자 남은 경우도 끝
+        if (!over) return;
+        const winner = alive.length === 1 ? this.info(alive[0]).id : null;
+        for (const w of inGame) this.setInfo(w, Object.assign(this.info(w), { inGame: false, alive: false }));
+        this.broadcast({ t: 'end', winner }, except);
+        this.sendLobby(except);
+    }
+
+    async webSocketClose(ws, code) {
+        try { ws.close(1000, 'bye'); } catch (e) { }
+        const me = this.info(ws);
+        if (me && me.inGame && me.alive) this.broadcast({ t: 'out', id: me.id }, ws);
+        this.checkEnd(ws);
+        this.sendLobby(ws);
+    }
+
+    async webSocketError(ws) { await this.webSocketClose(ws, 1011); }
+}
