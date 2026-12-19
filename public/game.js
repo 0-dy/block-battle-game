@@ -41,9 +41,11 @@ function makeButton(scene, x, y, w, h, label, color, onClick, size) {
     // 마우스를 올리면 살짝, 누르고 있으면 조금 더 커짐
     const grow = (s) => { scene.tweens.killTweensOf(c); scene.tweens.add({ targets: c, scale: s, duration: 90 }); };
     z.on('pointerover', () => { draw(true); grow(1.06); });
-    z.on('pointerout', () => { draw(false); grow(1); });
-    z.on('pointerdown', () => grow(1.12));
-    z.on('pointerup', () => { scene.tweens.killTweensOf(c); c.setScale(1); Sfx.click(); onClick(); });
+    // 버튼 위에서 누르기 시작한 경우만 눌린 것으로 침 (판을 누르던 손가락을 결과 화면 버튼 위에서 떼도 안 눌리게)
+    let down = false;
+    z.on('pointerout', () => { down = false; draw(false); grow(1); });
+    z.on('pointerdown', () => { down = true; grow(1.12); });
+    z.on('pointerup', () => { if (!down) return; down = false; scene.tweens.killTweensOf(c); c.setScale(1); Sfx.click(); onClick(); });
     c.add([g, t, z]);
     c.label = t;
     return c;
@@ -154,6 +156,7 @@ const Net = {
     close() {
         clearInterval(this.pingTimer);
         const ws = this.ws; this.ws = null;
+        if (ws) ws.onmessage = null; // 예전 방의 늦게 온 메시지 무시
         if (ws) try { ws.close(); } catch (e) { }
     }
 };
@@ -199,7 +202,7 @@ class MenuScene extends Phaser.Scene {
             this.tweens.add({ targets: g, y: 995, duration: 900 + i * 120, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
         });
 
-        makeButton(this, CX, 480, 460, 96, '혼자 하기', 0xff7eb6, () => this.scene.start('Game', { mode: 'solo' }), 38);
+        makeButton(this, CX, 480, 460, 96, '혼자 하기', 0xff7eb6, () => { Net.close(); Net.handler = null; this.scene.start('Game', { mode: 'solo' }); }, 38);
         makeButton(this, CX, 600, 460, 96, '방 만들기 (최대 4명)', 0x5aa8ff, () => this.goOnline(randomRoomCode()), 34);
         makeButton(this, CX, 720, 460, 96, '방 참가하기', 0x45c890, () => askText('친구에게 받은 방 코드 4자리', '', 6, (v) => {
             const code = v.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
@@ -298,6 +301,7 @@ class LobbyScene extends Phaser.Scene {
 // ---------------- 게임 ----------------
 const KICKS = [[0, 0], [-1, 0], [1, 0], [0, -1], [-1, -1], [1, -1], [-2, 0], [2, 0], [0, 1]];
 const ATTACK = [0, 0, 1, 2, 4];
+const MINI_COLORS = [0, ...PIECES.map(p => parseInt(p.color.slice(1), 16)), parseInt(CURSE.color.slice(1), 16)];
 const SCORE = [0, 100, 300, 500, 800];
 
 class GameScene extends Phaser.Scene {
@@ -343,6 +347,7 @@ class GameScene extends Phaser.Scene {
         document.addEventListener('visibilitychange', this.onVis);
         this.events.once('shutdown', () => {
             document.removeEventListener('visibilitychange', this.onVis);
+            if (this.mode === 'multi') Net.handler = null; // 다음 화면이 준비되기 전에 온 메시지가 꺼진 화면을 건드리지 않게
         });
 
         this.fillQueue();
@@ -463,18 +468,19 @@ class GameScene extends Phaser.Scene {
     }
 
     makeKeyboard() {
+        // e.code(자판 위치)로 봐서 한글 입력 상태(ㅋ ㅌ ㅊ)에서도 됨
         const map = {
             ArrowLeft: 'left', ArrowRight: 'right', ArrowDown: 'soft', ArrowUp: 'cw',
-            x: 'cw', X: 'cw', z: 'ccw', Z: 'ccw', Control: 'ccw', ' ': 'hard',
-            c: 'hold', C: 'hold', Shift: 'hold', p: 'pause', P: 'pause', Escape: 'pause'
+            KeyX: 'cw', KeyZ: 'ccw', ControlLeft: 'ccw', ControlRight: 'ccw', Space: 'hard',
+            KeyC: 'hold', ShiftLeft: 'hold', ShiftRight: 'hold', KeyP: 'pause', Escape: 'pause'
         };
         this.input.keyboard.addCapture('LEFT,RIGHT,UP,DOWN,SPACE');
         this.input.keyboard.on('keydown', (e) => {
-            const a = map[e.key]; if (!a || e.repeat) return;
+            const a = map[e.code]; if (!a || e.repeat) return;
             if (a === 'pause') { if (this.mode === 'solo' && this.playing && !this.over) this.setPaused(!this.paused); return; }
             this.press(a);
         });
-        this.input.keyboard.on('keyup', (e) => { const a = map[e.key]; if (a) this.release(a); });
+        this.input.keyboard.on('keyup', (e) => { const a = map[e.code]; if (a) this.release(a); });
     }
 
     // ---------- 조작 ----------
@@ -798,7 +804,9 @@ class GameScene extends Phaser.Scene {
             const [v, a] = show[r][col];
             const img = this.cellImgs[r][col];
             if (!v) { img.setVisible(false); continue; }
-            img.setTexture(v === 8 ? 'curse' : 'blk' + v).setDisplaySize(CELL, CELL).setAlpha(a).setVisible(true);
+            const key = v === 8 ? 'curse' : 'blk' + v;
+            if (img.texture.key !== key) img.setTexture(key); // 블록 그림은 모두 60x60이라 크기는 그대로 유지됨
+            img.setAlpha(a).setVisible(true);
         }
         this.showPreview(this.holdPv, this.hold, 26, this.holdUsed ? 0.4 : 1);
         this.nextPv.forEach((pv, i) => this.showPreview(pv, this.queue[i], i ? 22 : 26));
@@ -859,15 +867,15 @@ class GameScene extends Phaser.Scene {
 
     drawMini(id, b) {
         const mi = this.minis[id];
-        if (!mi || typeof b !== 'string') return;
+        if (!mi || typeof b !== 'string' || b === mi.last) return;
+        mi.last = b;
         const g = mi.board;
         g.clear();
         for (let i = 0; i < Math.min(b.length, VIS * COLS); i++) {
             const v = b.charCodeAt(i) - 48;
             if (v <= 0 || v > 8) continue;
             const col = i % COLS, row = Math.floor(i / COLS);
-            const hex = v === 8 ? CURSE.color : PIECES[v - 1].color;
-            g.fillStyle(parseInt(hex.slice(1), 16), 1).fillRect(mi.x + col * mi.MC, mi.y + row * mi.MC, mi.MC - 1, mi.MC - 1);
+            g.fillStyle(MINI_COLORS[v], 1).fillRect(mi.x + col * mi.MC, mi.y + row * mi.MC, mi.MC - 1, mi.MC - 1);
         }
     }
 

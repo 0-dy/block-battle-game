@@ -54,7 +54,7 @@ export class Room extends DurableObject {
     async fetch(request) {
         if (request.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
         const url = new URL(request.url);
-        const name = (url.searchParams.get('name') || '').trim().slice(0, 8) || '마법소녀';
+        const name = (url.searchParams.get('name') || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 8) || '마법소녀';
         const { 0: client, 1: server } = new WebSocketPair();
         this.ctx.acceptWebSocket(server);
 
@@ -76,6 +76,7 @@ export class Room extends DurableObject {
 
     async webSocketMessage(ws, raw) {
         let m; try { m = JSON.parse(raw); } catch (e) { return; }
+        if (!m || typeof m !== 'object') return;
         const me = this.info(ws);
         if (!me) return;
         const list = this.sockets();
@@ -83,7 +84,7 @@ export class Room extends DurableObject {
         if (m.t === 'start') {
             const infos = list.map(w => this.info(w)).sort((a, b) => a.joined - b.joined);
             if (!infos.length || infos[0].id !== me.id || infos.some(p => p.inGame)) return;
-            for (const w of list) this.setInfo(w, Object.assign(this.info(w), { inGame: true, alive: true }));
+            for (const w of list) this.setInfo(w, Object.assign(this.info(w), { inGame: true, alive: true, multi: list.length > 1 }));
             this.broadcast({ t: 'start', players: this.playersOf(list) });
             this.sendLobby();
         } else if (m.t === 'board') {
@@ -91,7 +92,9 @@ export class Room extends DurableObject {
             this.broadcast({ t: 'board', id: me.id, b: m.b.slice(0, 200) }, ws);
         } else if (m.t === 'attack') {
             if (!me.inGame || !me.alive) return;
-            const n = Math.max(1, Math.min(10, m.n | 0));
+            const n = Math.max(1, Math.min(5, m.n | 0));
+            // 정상 공격은 최대 5줄 (4줄 + 연속 보너스 1)
+            // shortcut: 초당 보내는 횟수는 안 막음, 모르는 사람과 하게 되면 횟수 제한 추가
             // 살아있는 상대 중 무작위 한 명에게 방해 블록
             const targets = list.filter(w => w !== ws && this.info(w).inGame && this.info(w).alive);
             if (!targets.length) return;
@@ -112,8 +115,9 @@ export class Room extends DurableObject {
         const inGame = list.filter(w => this.info(w).inGame);
         if (!inGame.length) return;
         const alive = inGame.filter(w => this.info(w).alive);
-        const over = inGame.length >= 2 ? alive.length <= 1 : alive.length === 0;
-        // 여럿이 시작했는데 다른 사람이 다 나가서 혼자 남은 경우도 끝
+        // 여럿이 시작했으면 한 명 남을 때 끝 (다른 사람이 나가서 혼자 남은 경우 포함)
+        const multi = inGame.some(w => this.info(w).multi);
+        const over = multi ? alive.length <= 1 : alive.length === 0;
         if (!over) return;
         const winner = alive.length === 1 ? this.info(alive[0]).id : null;
         for (const w of inGame) this.setInfo(w, Object.assign(this.info(w), { inGame: false, alive: false }));
@@ -124,7 +128,8 @@ export class Room extends DurableObject {
     async webSocketClose(ws, code) {
         try { ws.close(1000, 'bye'); } catch (e) { }
         const me = this.info(ws);
-        if (me && me.inGame && me.alive) this.broadcast({ t: 'out', id: me.id }, ws);
+        if (!me) return; // 꽉 차서 거절된 사람
+        if (me.inGame && me.alive) this.broadcast({ t: 'out', id: me.id }, ws);
         this.checkEnd(ws);
         this.sendLobby(ws);
     }
