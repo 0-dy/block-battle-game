@@ -342,10 +342,29 @@ class GameScene extends Phaser.Scene {
 
         if (this.mode === 'multi') this.setupMulti();
 
-        // 탭을 바꾸면 자동 일시정지 (혼자 하기만)
-        this.onVis = () => { if (document.hidden && this.mode === 'solo' && this.playing && !this.over) this.setPaused(true); };
+        // 탭을 바꾸면: 혼자 하기는 자동 일시정지, 같이 하기는 10초 넘게 비우면 탈락
+        // (안 그러면 블록이 멈춰서 절대 안 죽고, 남들이 다 지면 가만히 있다가 우승함)
+        const AWAY_MS = 10000;
+        const awayOut = () => {
+            if (!this.playing || this.over) return;
+            this.gameOver();
+            this.msgText.setText('자리를 오래 비워서\n탈락...').setFontSize(44);
+        };
+        this.onVis = () => {
+            if (this.mode === 'solo') { if (document.hidden && this.playing && !this.over) this.setPaused(true); return; }
+            if (document.hidden) {
+                this.hiddenAt = Date.now();
+                this.awayTimer = setTimeout(awayOut, AWAY_MS);
+            } else {
+                clearTimeout(this.awayTimer);
+                // 폰은 뒤로 가면 타이머까지 멈추기도 해서, 돌아왔을 때 비운 시간을 다시 확인
+                if (this.hiddenAt && Date.now() - this.hiddenAt >= AWAY_MS) awayOut();
+                this.hiddenAt = 0;
+            }
+        };
         document.addEventListener('visibilitychange', this.onVis);
         this.events.once('shutdown', () => {
+            clearTimeout(this.awayTimer);
             document.removeEventListener('visibilitychange', this.onVis);
             if (this.mode === 'multi') Net.handler = null; // 다음 화면이 준비되기 전에 온 메시지가 꺼진 화면을 건드리지 않게
         });
