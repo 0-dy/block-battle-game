@@ -328,6 +328,8 @@ class GameScene extends Phaser.Scene {
         this.fallTimer = 0; this.lockTimer = 0; this.lockResets = 0; this.lowestY = 0;
         this.held = new Set(); this.dasDir = 0; this.dasTimer = 0;
         this.dirty = true;
+        // 같은 게임 화면을 다시 쓰므로 지난 판 표시를 지움 (안 지우면 두 번째 판부터 결과 화면·나가기 창이 안 뜸)
+        this.resultShown = false; this.leaveLayer = null; this.pauseLayer = null; this.hiddenAt = 0;
 
         this.drawBoardFrame();
         this.makeCells();
@@ -363,9 +365,13 @@ class GameScene extends Phaser.Scene {
             }
         };
         document.addEventListener('visibilitychange', this.onVis);
+        // 다른 창을 누르면 키를 뗀 신호가 안 와서 블록이 계속 미끄러지는 것 방지
+        this.onBlur = () => { this.held.clear(); this.dasDir = 0; };
+        window.addEventListener('blur', this.onBlur);
         this.events.once('shutdown', () => {
             clearTimeout(this.awayTimer);
             document.removeEventListener('visibilitychange', this.onVis);
+            window.removeEventListener('blur', this.onBlur);
             if (this.mode === 'multi') Net.handler = null; // 다음 화면이 준비되기 전에 온 메시지가 꺼진 화면을 건드리지 않게
         });
 
@@ -717,12 +723,14 @@ class GameScene extends Phaser.Scene {
         const steps = ['3', '2', '1', '시작!'];
         let i = 0;
         const show = () => {
+            if (this.resultShown) return; // 카운트다운 중에 상대가 나가서 이미 끝난 경우
             this.msgText.setText(steps[i]).setScale(1.4).setAlpha(1);
             if (i < steps.length - 1) Sfx.count(); else { Sfx.go(); Sfx.playMusic(this.mode === 'multi' ? 156 : 140); }
             this.tweens.add({ targets: this.msgText, scale: 1, duration: 300, ease: 'Back.easeOut' });
             i++;
             if (i < steps.length) this.time.delayedCall(600, show);
             else this.time.delayedCall(500, () => {
+                if (this.resultShown) return;
                 this.msgText.setText('');
                 this.playing = true;
                 this.spawn();
@@ -877,6 +885,8 @@ class GameScene extends Phaser.Scene {
                 const mi = this.minis[m.id];
                 if (mi) { mi.ko.setText('탈락'); mi.board.setAlpha(0.35); }
             } else if (m.t === 'end') this.showResult(m);
+            // 결과 화면을 보는 중에 방장이 다시 시작하면 바로 새 판으로
+            else if (m.t === 'start') this.scene.start('Game', { mode: 'multi', players: m.players });
             else if (m.t === 'closed') {
                 this.playing = false; this.over = true;
                 this.showResult({ closed: true });
