@@ -5,6 +5,9 @@
 import { DurableObject } from 'cloudflare:workers';
 
 const MAX_PLAYERS = 4;
+// 반칙 막기: 1초에 메시지 20개 넘으면 연결 끊음, 공격은 5초에 20줄까지만
+// (정상 플레이는 1초에 몇 개, 5초에 많아야 10줄 정도)
+const MAX_MSGS_PER_SEC = 20, MAX_ATTACK_LINES = 20, ATTACK_WINDOW_MS = 5000;
 
 export default {
     async fetch(request, env) {
@@ -22,6 +25,8 @@ export default {
 export class Room extends DurableObject {
     constructor(ctx, env) {
         super(ctx, env);
+        // shortcut: 서버가 잠들면 기록이 초기화됨, 조용할 때만 잠들어서 괜찮음
+        this.rate = new WeakMap();
         // ping에는 서버를 깨우지 않고 자동으로 답함
         this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
     }
@@ -75,6 +80,11 @@ export class Room extends DurableObject {
     }
 
     async webSocketMessage(ws, raw) {
+        const now = Date.now();
+        let r = this.rate.get(ws);
+        if (!r) { r = { sec: now, msgs: 0, win: now, lines: 0 }; this.rate.set(ws, r); }
+        if (now - r.sec >= 1000) { r.sec = now; r.msgs = 0; }
+        if (++r.msgs > MAX_MSGS_PER_SEC) { try { ws.close(1008, 'too many messages'); } catch (e) { } return; }
         let m; try { m = JSON.parse(raw); } catch (e) { return; }
         if (!m || typeof m !== 'object') return;
         const me = this.info(ws);
@@ -94,10 +104,12 @@ export class Room extends DurableObject {
             if (!me.inGame || !me.alive) return;
             const n = Math.max(1, Math.min(5, m.n | 0));
             // 정상 공격은 최대 5줄 (4줄 + 연속 보너스 1)
-            // shortcut: 초당 보내는 횟수는 안 막음, 모르는 사람과 하게 되면 횟수 제한 추가
             // 살아있는 상대 중 무작위 한 명에게 방해 블록
             const targets = list.filter(w => w !== ws && this.info(w).inGame && this.info(w).alive);
             if (!targets.length) return;
+            if (now - r.win >= ATTACK_WINDOW_MS) { r.win = now; r.lines = 0; }
+            if (r.lines + n > MAX_ATTACK_LINES) return; // 너무 많이 보내면 무시
+            r.lines += n;
             const target = targets[Math.floor(Math.random() * targets.length)];
             this.send(target, { t: 'garbage', n, from: me.name });
             this.broadcast({ t: 'attacked', from: me.id, to: this.info(target).id, n });

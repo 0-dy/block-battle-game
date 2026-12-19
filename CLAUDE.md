@@ -16,6 +16,7 @@
 - `server.js`: Worker가 `/ws?room=&name=`을 Durable Object `Room`으로 넘김. 나머지는 `env.ASSETS`.
 - 디펜스와 달리 `wrangler.toml`에 `main = "server.js"` 필요. `new_sqlite_classes`(무료 플랜 조건).
 - 메시지: client→ start/board/attack/dead/ping, server→ lobby/start/board/garbage/attacked/out/end/error.
+- 반칙 막기(server.js): 공격 1번 최대 5줄, 5초에 20줄까지(넘치면 무시), 1초에 메시지 20개 넘으면 연결 끊음.
 - 저장: localStorage `block_battle_save_v1` = `{best, name}`.
 - 소리: `public/sound.js`(전역 `Sfx`, 디펜스 sound.js 엔진 재사용, Web Audio 합성). 효과음 + 독자 멜로디 BGM(F장조, 혼자 140/대전 156 템포). 볼륨 `block_battle_volume_v1`(0~1, % 표시). 🔊 버튼(메뉴 우상단, 게임 '멈춤' 왼쪽)을 누르면 소리 크기 막대 창이 열림, 바깥을 누르면 닫힘. 0%면 🔇.
 
