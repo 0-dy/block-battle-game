@@ -13,6 +13,7 @@
 ## 구조
 - `public/`만 공개(정적 에셋). Phaser 4.3, 빌드 없음. `index.html` → phaser.min.js, assets.js, game.js.
 - 판 10x18 (+위 숨김 2줄), 칸 40px. 화면 **세로** 720x1280 FIT (사용자 요청으로 가로→세로 변경). 위: 상대 작은 판, 가운데: 판(왼쪽 보관·점수, 오른쪽 다음·캐릭터), 아래: 터치 버튼. 씬: Menu / Lobby / Game(mode solo|multi).
+- 캐릭터(assets.js `AVATARS` + `chibiGirlSvg`): 2026-12-20 디펜스에서 가져온 그림을 버리고 새로 그림(사용자 요청). 4명 모두 다름: 0 분홍 양갈래+별 지팡이, 1 파랑 긴 머리+달 지팡이, 2 초록 단발+꽃, 3 노랑 옆 묶음+하트(윙크). 텍스처 girl0~3, 크기 160x192 유지.
 - `server.js`: Worker가 `/ws?room=&name=`을 Durable Object `Room`으로 넘김. 나머지는 `env.ASSETS`.
 - 디펜스와 달리 `wrangler.toml`에 `main = "server.js"` 필요. `new_sqlite_classes`(무료 플랜 조건).
 - 메시지: client→ start/board/attack/dead/ping, server→ lobby/start/board/garbage/attacked/out/end/error.
